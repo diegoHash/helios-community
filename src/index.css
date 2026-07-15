@@ -1,0 +1,100 @@
+@import url("https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600;700&display=swap");
+.app-loading {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+  justify-content: center;
+  color: #6f7e8d;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+.app-loading .logo-placeholder {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    transform: scale(1.08);
+    opacity: 0.7;
+  }
+}
+:root {
+  font-family: "Open Sans", system-ui, sans-serif;
+  color: #17283b;
+  background: #f7f8fa;
+  font-synthesis: none;
+  --navy: #0d2c4d;
+  --navy-2: #173b61;
+  --gold: #c5a45b;
+  --gold-soft: #f5efe1;
+  --ink: #17283b;
+  --muted: #718091;
+  --line: #e2e7ec;
+  --surface: #fff;
+  --success: #36765e;
+  --danger: #a84343;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  cursor: pointer;
+}
+a {
+  text-decoration: none;
+  color: inherit;
+}
+h1,
+h2,
+h3,
+p {
+  margin-top: 0;
+}
+input,
+textarea,
+select {
+  width: 100%;
+  border: 1px solid #d7dee5;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  padding: 12px 14px;
+  outline: none;
+  transition: 0.2s;
+}
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: #8ba1b9;
+  box-shadow: 0 0 0 3px rgba(23, 59, 97, 0.08);
+}
+label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #33465a;
+}
+label input,
+label textarea,
+label select {
+  margin-top: 7px;
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
