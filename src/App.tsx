@@ -46,7 +46,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { api } from "./api";
+import { api, endSession, loginSession, refreshSession, sharedSession } from "./api";
 import "./App.css";
 
 type Role = "OWNER" | "ADMIN";
@@ -54,6 +54,7 @@ type User = {
   firstName: string;
   lastName: string;
   role: Role;
+  status?: "PENDING" | "APPROVED" | "REJECTED" | "DISABLED";
   properties: { id: string; code: string }[];
 };
 const ownerUser: User = {
@@ -75,13 +76,13 @@ const adminUser: User = {
 const consultations = [
   {
     id: "CC-2026-004",
-    title: "Renovación del área de piscina",
+    title: "RenovaciÃ³n del Ã¡rea de piscina",
     description:
-      "Consulta para definir la propuesta de renovación y adecuación de las áreas comunes de piscina.",
+      "Consulta para definir la propuesta de renovaciÃ³n y adecuaciÃ³n de las Ã¡reas comunes de piscina.",
     status: "Abierta",
     starts: "12 Jul 2026",
     ends: "18 Jul 2026",
-    time: "2 días, 8 horas",
+    time: "2 dÃ­as, 8 horas",
     progress: 64,
     mode: "Por inmueble",
   },
@@ -89,22 +90,22 @@ const consultations = [
     id: "CC-2026-003",
     title: "Nuevo sistema de acceso vehicular",
     description:
-      "Selección del sistema de control de acceso para residentes y visitantes.",
+      "SelecciÃ³n del sistema de control de acceso para residentes y visitantes.",
     status: "Abierta",
     starts: "10 Jul 2026",
     ends: "20 Jul 2026",
-    time: "4 días, 8 horas",
+    time: "4 dÃ­as, 8 horas",
     progress: 41,
-    mode: "Por alícuota",
+    mode: "Por alÃ­cuota",
   },
   {
     id: "CC-2026-002",
-    title: "Horario de uso del salón de fiestas",
-    description: "Revisión de horarios y normas de convivencia.",
+    title: "Horario de uso del salÃ³n de fiestas",
+    description: "RevisiÃ³n de horarios y normas de convivencia.",
     status: "Programada",
     starts: "22 Jul 2026",
     ends: "27 Jul 2026",
-    time: "Inicia en 7 días",
+    time: "Inicia en 7 dÃ­as",
     progress: 0,
     mode: "Por inmueble",
   },
@@ -120,20 +121,22 @@ export default function App() {
   );
   const [booting, setBooting] = useState(!user);
   useEffect(() => {
-    if (user) return;
-    api<any>("/auth/refresh", { method: "POST" })
-      .then((data) => {
-        sessionStorage.setItem("helios_token", data.token);
-        setUser(data.user);
-      })
+    let active = true;
+    // Remove tokens left by older versions.
+    sessionStorage.removeItem("helios_token");
+    localStorage.removeItem("helios_token");
+    if (sessionStorage.getItem("helios_demo")) return;
+    refreshSession()
+      .then((data) => { if (active) setUser(data.user as User); })
       .catch(() => {})
-      .finally(() => setBooting(false));
-  }, [user]);
+      .finally(() => { if (active) setBooting(false); });
+    return () => { active = false; };
+  }, []);
   if (booting)
     return (
       <div className="app-loading">
         <Logo />
-        <span>Preparando tu comunidad…</span>
+        <span>Preparando tu comunidadâ€¦</span>
       </div>
     );
   if (!user)
@@ -142,17 +145,65 @@ export default function App() {
         <Route path="*" element={<Auth onAuth={setUser} />} />
       </Routes>
     );
-  return (
-    <Shell
-      user={user}
-      onLogout={() => {
-        void api("/auth/logout", { method: "POST" }).catch(() => {});
-        sessionStorage.removeItem("helios_demo");
-        sessionStorage.removeItem("helios_token");
-        setUser(null);
-      }}
-    />
-  );
+  const logout = async () => {
+    await endSession().catch(() => {});
+    sessionStorage.removeItem("helios_demo");
+    sessionStorage.removeItem("helios_token");
+    setUser(null);
+  };
+  if (user.status === "PENDING") return <PendingProfile onLogout={logout} />;
+  return <Shell user={user} onLogout={logout} />;
+}
+
+function PendingProfile({ onLogout }: { onLogout: () => Promise<void> }) {
+  const [idPhoto, setIdPhoto] = useState<File | null>(null);
+  const [selfie, setSelfie] = useState<File | null>(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!idPhoto || !selfie) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      for (const [type, file] of [["ID_FRONT", idPhoto], ["SELFIE", selfie]] as const) {
+        const signed = await api<{ objectKey: string; uploadUrl: string }>("/uploads/presign", {
+          method: "POST",
+          body: JSON.stringify({ kind: type, mimeType: file.type, sizeBytes: file.size }),
+        });
+        const upload = await fetch(signed.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": file.type, "x-amz-server-side-encryption": "AES256" },
+          body: file,
+        });
+        if (!upload.ok) throw new Error("No fue posible cargar la imagen.");
+        await api("/kyc/documents", {
+          method: "POST",
+          body: JSON.stringify({ type, objectKey: signed.objectKey, mimeType: file.type, sizeBytes: file.size }),
+        });
+      }
+      setMessage("Documentos enviados. Tu comunidad revisará la solicitud.");
+      setIdPhoto(null);
+      setSelfie(null);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No fue posible enviar los documentos.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <main className="auth-page"><section className="auth-form-wrap">
+    <div className="auth-card">
+      <h2>Tu perfil está pendiente</h2>
+      <p>Envía tu identificación y una selfie para que tu comunidad revise tu acceso.</p>
+      <form className="stack" onSubmit={submit}>
+        <label>Identificación<input type="file" accept="image/*" required onChange={e => setIdPhoto(e.target.files?.[0] ?? null)} /></label>
+        <label>Selfie<input type="file" accept="image/*" required onChange={e => setSelfie(e.target.files?.[0] ?? null)} /></label>
+        <button className="btn primary" disabled={busy || !idPhoto || !selfie}>Enviar documentos</button>
+      </form>
+      {message && <p role="status">{message}</p>}
+      <button className="link-button" onClick={() => void onLogout()}>Cerrar sesión</button>
+    </div>
+  </section></main>;
 }
 
 function Auth({ onAuth }: { onAuth: (u: User) => void }) {
@@ -180,7 +231,7 @@ function Auth({ onAuth }: { onAuth: (u: User) => void }) {
         </div>
         <div className="visual-orb orb-one" />
         <div className="visual-orb orb-two" />
-        <p className="copyright">© 2026 Helios Community</p>
+        <p className="copyright">Â© 2026 Helios Community</p>
       </section>
       <section className="auth-form-wrap">
         {register ? (
@@ -209,12 +260,8 @@ function Login({
     setLoading(true);
     setError("");
     try {
-      const data = await api<any>("/auth/login", {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      });
-      sessionStorage.setItem("helios_token", data.token);
-      onAuth(data.user);
+      const data = await loginSession(email, password);
+      onAuth(data.user as User);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -231,11 +278,11 @@ function Login({
         <Logo /> Helios Community
       </div>
       <span className="eyebrow">BIENVENIDO DE NUEVO</span>
-      <h2>Inicia sesión</h2>
-      <p className="muted">Accede a tu espacio de participación comunitaria.</p>
+      <h2>Inicia sesiÃ³n</h2>
+      <p className="muted">Accede a tu espacio de participaciÃ³n comunitaria.</p>
       <form onSubmit={submit} className="stack">
         <label>
-          Correo electrónico
+          Correo electrÃ³nico
           <input
             type="email"
             placeholder="tu@correo.com"
@@ -245,10 +292,10 @@ function Login({
           />
         </label>
         <label>
-          Contraseña
+          ContraseÃ±a
           <input
             type="password"
-            placeholder="••••••••••••"
+            placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -256,27 +303,23 @@ function Login({
         </label>
         {error && <p className="form-error">{error}</p>}
         <button className="btn primary full" disabled={loading}>
-          {loading ? "Ingresando…" : "Ingresar"} <ChevronRight size={18} />
+          {loading ? "Ingresandoâ€¦" : "Ingresar"} <ChevronRight size={18} />
         </button>
       </form>
-      <button className="link-button forgot">¿Olvidaste tu contraseña?</button>
-      <div className="separator">
-        <span>Vista de demostración</span>
-      </div>
-      <div className="demo-buttons">
-        <button className="btn secondary" onClick={() => demo("OWNER")}>
-          Propietario
-        </button>
-        <button className="btn secondary" onClick={() => demo("ADMIN")}>
-          Administrador
-        </button>
-      </div>
-      <p className="auth-switch">
-        ¿Aún no tienes una cuenta?{" "}
-        <button className="link-button" onClick={onRegister}>
-          Solicitar registro
-        </button>
-      </p>
+      <button className="link-button forgot">Â¿Olvidaste tu contraseÃ±a?</button>
+      {import.meta.env.DEV && <>
+        <div className="separator"><span>Vista de demostraciÃ³n</span></div>
+        <div className="demo-buttons">
+          <button className="btn secondary" onClick={() => demo("OWNER")}>Propietario</button>
+          <button className="btn secondary" onClick={() => demo("ADMIN")}>Administrador</button>
+        </div>
+      </>}
+      {sharedSession
+        ? <p className="auth-switch">Solicita tu acceso al administrador de tu comunidad.</p>
+        : <p className="auth-switch">
+            Â¿AÃºn no tienes una cuenta?{" "}
+            <button className="link-button" onClick={onRegister}>Solicitar registro</button>
+          </p>}
     </div>
   );
 }
@@ -303,7 +346,7 @@ function Register({ onBack }: { onBack: () => void }) {
   });
   async function submit() {
     if (!idPhoto || !selfie)
-      return setError("Debes cargar la cédula y el selfie.");
+      return setError("Debes cargar la cÃ©dula y el selfie.");
     setLoading(true);
     setError("");
     try {
@@ -342,7 +385,7 @@ function Register({ onBack }: { onBack: () => void }) {
           body: file,
         });
         if (!upload.ok)
-          throw new Error("No fue posible cargar una de las imágenes.");
+          throw new Error("No fue posible cargar una de las imÃ¡genes.");
         await api("/kyc/documents", {
           method: "POST",
           headers: { Authorization: `Bearer ${registered.uploadToken}` },
@@ -371,7 +414,7 @@ function Register({ onBack }: { onBack: () => void }) {
         <h2>Ahora verificaremos tus datos</h2>
         <p className="muted">
           Te notificaremos por correo cuando el administrador revise tu
-          documentación.
+          documentaciÃ³n.
         </p>
         <button className="btn primary full" onClick={onBack}>
           Volver al inicio
@@ -383,7 +426,7 @@ function Register({ onBack }: { onBack: () => void }) {
       <button className="back-link" onClick={onBack}>
         <ChevronLeft size={17} /> Volver
       </button>
-      <span className="eyebrow">NUEVO PROPIETARIO · PASO {step} DE 2</span>
+      <span className="eyebrow">NUEVO PROPIETARIO Â· PASO {step} DE 2</span>
       <h2>{step === 1 ? "Crea tu cuenta" : "Verifica tu identidad"}</h2>
       <div className="step-line">
         <i className="active" />
@@ -406,11 +449,11 @@ function Register({ onBack }: { onBack: () => void }) {
             </label>
           </div>
           <label>
-            Cédula de identidad
+            CÃ©dula de identidad
             <input placeholder="V-12.345.678" {...field("idNumber")} required />
           </label>
           <label>
-            Correo electrónico
+            Correo electrÃ³nico
             <input
               type="email"
               placeholder="tu@correo.com"
@@ -420,7 +463,7 @@ function Register({ onBack }: { onBack: () => void }) {
           </label>
           {properties.map((p, i) => (
             <label key={i}>
-              Número de inmueble {i + 1}
+              NÃºmero de inmueble {i + 1}
               <input
                 value={p}
                 placeholder="Ej. A-1204"
@@ -439,10 +482,10 @@ function Register({ onBack }: { onBack: () => void }) {
             <Plus size={16} /> Agregar otro inmueble
           </button>
           <label>
-            Contraseña
+            ContraseÃ±a
             <input
               type="password"
-              placeholder="Mínimo 12 caracteres"
+              placeholder="MÃ­nimo 12 caracteres"
               {...field("password")}
               required
             />
@@ -458,7 +501,7 @@ function Register({ onBack }: { onBack: () => void }) {
               properties.some(Boolean)
                 ? setStep(2)
                 : setError(
-                    "Completa los datos y usa una contraseña de al menos 12 caracteres.",
+                    "Completa los datos y usa una contraseÃ±a de al menos 12 caracteres.",
                   )
             }
           >
@@ -468,18 +511,18 @@ function Register({ onBack }: { onBack: () => void }) {
       ) : (
         <div className="stack">
           <p className="muted">
-            Carga imágenes legibles. Se almacenan de forma privada y solo podrán
+            Carga imÃ¡genes legibles. Se almacenan de forma privada y solo podrÃ¡n
             verlas administradores autorizados.
           </p>
           <UploadBox
-            label="Foto de tu cédula"
-            hint="JPG, PNG o WEBP · Máx. 8 MB"
+            label="Foto de tu cÃ©dula"
+            hint="JPG, PNG o WEBP Â· MÃ¡x. 8 MB"
             file={idPhoto}
             onFile={setIdPhoto}
           />
           <UploadBox
-            label="Selfie de verificación"
-            hint="Mira de frente y usa buena iluminación"
+            label="Selfie de verificaciÃ³n"
+            hint="Mira de frente y usa buena iluminaciÃ³n"
             file={selfie}
             onFile={setSelfie}
           />
@@ -493,7 +536,7 @@ function Register({ onBack }: { onBack: () => void }) {
             onClick={submit}
             disabled={loading}
           >
-            {loading ? "Enviando solicitud…" : "Enviar solicitud"}{" "}
+            {loading ? "Enviando solicitudâ€¦" : "Enviar solicitud"}{" "}
             <ShieldCheck size={18} />
           </button>
         </div>
@@ -575,7 +618,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
           </NavLink>
           <button onClick={onLogout}>
             <LogOut size={19} />
-            Cerrar sesión
+            Cerrar sesiÃ³n
           </button>
         </div>
       </aside>
@@ -635,8 +678,8 @@ function Topbar({ user }: { user: User }) {
           </b>
           <span>
             {user.role === "OWNER"
-              ? user.properties.map((p) => p.code).join(" · ")
-              : "Administración"}
+              ? user.properties.map((p) => p.code).join(" Â· ")
+              : "AdministraciÃ³n"}
           </span>
         </div>
       </div>
@@ -668,17 +711,17 @@ function OwnerHome({ user }: { user: User }) {
         <div>
           <FileClock />
           <span>
-            <b>1</b> Participación pendiente
+            <b>1</b> ParticipaciÃ³n pendiente
           </span>
         </div>
       </div>
       <section className="section-head">
         <div>
           <h3>Cartas consulta</h3>
-          <p>Participa antes de la fecha límite</p>
+          <p>Participa antes de la fecha lÃ­mite</p>
         </div>
         <button className="filter-button">
-          <CalendarDays size={17} /> Más recientes
+          <CalendarDays size={17} /> MÃ¡s recientes
         </button>
       </section>
       <div className="consultation-grid">
@@ -736,7 +779,7 @@ function ConsultationCard({ item }: any) {
         </Link>
       ) : (
         <button className="btn disabled full" disabled>
-          Disponible próximamente
+          Disponible prÃ³ximamente
         </button>
       )}
     </article>
@@ -758,11 +801,11 @@ function VotePage({ user }: { user: User }) {
             <Check />
           </div>
           <span className="eyebrow">VOTO REGISTRADO</span>
-          <h1>Tu participación fue enviada</h1>
+          <h1>Tu participaciÃ³n fue enviada</h1>
           <p>
             El inmueble{" "}
             <b>{user.properties.find((p) => p.id === property)?.code}</b> ya
-            ejerció su voto en esta ronda.
+            ejerciÃ³ su voto en esta ronda.
           </p>
           <Link className="btn primary" to="/">
             Volver al inicio
@@ -786,7 +829,7 @@ function VotePage({ user }: { user: User }) {
       <section className="form-panel">
         <div className="question-block">
           <span className="question-number">ANTES DE COMENZAR</span>
-          <h3>¿Por cuál inmueble deseas participar?</h3>
+          <h3>Â¿Por cuÃ¡l inmueble deseas participar?</h3>
           <p>Cada inmueble puede votar una sola vez por ronda.</p>
           <div className="property-options">
             {user.properties.map((p) => (
@@ -808,14 +851,14 @@ function VotePage({ user }: { user: User }) {
         </div>
         <Question
           number="01"
-          title="¿Está de acuerdo con la propuesta de renovación del área de piscina?"
+          title="Â¿EstÃ¡ de acuerdo con la propuesta de renovaciÃ³n del Ã¡rea de piscina?"
           required
         >
           <div className="choice-row">
             {[
-              "Sí, estoy de acuerdo",
+              "SÃ­, estoy de acuerdo",
               "No estoy de acuerdo",
-              "Necesito más información",
+              "Necesito mÃ¡s informaciÃ³n",
             ].map((x) => (
               <label key={x} className={answer === x ? "selected" : ""}>
                 <input type="radio" name="q1" onChange={() => setAnswer(x)} />
@@ -826,11 +869,11 @@ function VotePage({ user }: { user: User }) {
         </Question>
         <Question
           number="02"
-          title="¿Qué servicios considera prioritarios?"
+          title="Â¿QuÃ© servicios considera prioritarios?"
           required
         >
           <div className="check-grid">
-            {["Iluminación", "Mobiliario", "Duchas y baños", "Paisajismo"].map(
+            {["IluminaciÃ³n", "Mobiliario", "Duchas y baÃ±os", "Paisajismo"].map(
               (x) => (
                 <label
                   key={x}
@@ -853,22 +896,22 @@ function VotePage({ user }: { user: User }) {
             )}
           </div>
         </Question>
-        <Question number="03" title="¿Desea agregar algún comentario?">
+        <Question number="03" title="Â¿Desea agregar algÃºn comentario?">
           <textarea
-            placeholder="Escribe aquí tu respuesta (opcional)"
+            placeholder="Escribe aquÃ­ tu respuesta (opcional)"
             rows={4}
           />
         </Question>
         <div className="submit-bar">
           <span>
-            <ShieldCheck /> Tu voto se registrará de forma segura.
+            <ShieldCheck /> Tu voto se registrarÃ¡ de forma segura.
           </span>
           <button
             className="btn primary"
             disabled={!answer || !services.length}
             onClick={() => setSent(true)}
           >
-            Enviar participación <ChevronRight size={18} />
+            Enviar participaciÃ³n <ChevronRight size={18} />
           </button>
         </div>
       </section>
@@ -890,7 +933,7 @@ function HistoryPage() {
   return (
     <>
       <PageHead
-        eyebrow="PARTICIPACIÓN"
+        eyebrow="PARTICIPACIÃ“N"
         title="Historial de cartas"
         text="Consulta las decisiones pasadas y sus resultados publicados."
       />
@@ -909,7 +952,7 @@ function HistoryPage() {
             <tr>
               <th>Carta consulta</th>
               <th>Fecha</th>
-              <th>Participación</th>
+              <th>ParticipaciÃ³n</th>
               <th>Estado</th>
               <th />
             </tr>
@@ -957,16 +1000,16 @@ function HistoryPage() {
 
 function AdminHome() {
   const data = [
-    { name: "Sí", value: 68, color: "#c7a55b" },
+    { name: "SÃ­", value: 68, color: "#c7a55b" },
     { name: "No", value: 21, color: "#14385f" },
     { name: "Tal vez", value: 11, color: "#aeb8c3" },
   ];
   return (
     <>
       <PageHead
-        eyebrow="ADMINISTRACIÓN"
+        eyebrow="ADMINISTRACIÃ“N"
         title="Resumen general"
-        text="Actividad y participación de la comunidad al día de hoy."
+        text="Actividad y participaciÃ³n de la comunidad al dÃ­a de hoy."
         action={
           <Link className="btn primary" to="/admin/cartas/nueva">
             <Plus size={18} /> Nueva carta consulta
@@ -984,7 +1027,7 @@ function AdminHome() {
         <Stat icon={FileCheck2} label="Cartas activas" value="2" />
         <Stat
           icon={Vote}
-          label="Participación promedio"
+          label="ParticipaciÃ³n promedio"
           value="72%"
           delta="+6% vs. anterior"
         />
@@ -993,8 +1036,8 @@ function AdminHome() {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h3>Participación actual</h3>
-              <p>Renovación del área de piscina</p>
+              <h3>ParticipaciÃ³n actual</h3>
+              <p>RenovaciÃ³n del Ã¡rea de piscina</p>
             </div>
             <Link to="/admin/cartas/CC-2026-004/resultados">Ver detalle</Link>
           </div>
@@ -1064,20 +1107,20 @@ function AdminHome() {
       <section className="section-head">
         <div>
           <h3>Actividad reciente</h3>
-          <p>Últimas acciones en la plataforma</p>
+          <p>Ãšltimas acciones en la plataforma</p>
         </div>
       </section>
       <div className="activity-list">
         <Activity
           icon={UserCheck}
           text="Nueva solicitud de registro"
-          detail="Carlos Méndez · Inmueble B-0803"
+          detail="Carlos MÃ©ndez Â· Inmueble B-0803"
           time="Hace 12 min"
         />
         <Activity
           icon={Vote}
-          text="Participación registrada"
-          detail="Carta CC-2026-004 · Inmueble A-0302"
+          text="ParticipaciÃ³n registrada"
+          detail="Carta CC-2026-004 Â· Inmueble A-0302"
           time="Hace 28 min"
         />
         <Activity
@@ -1122,14 +1165,14 @@ function Activity({ icon: Icon, text, detail, time }: any) {
 function Requests() {
   const [selected, setSelected] = useState<any>(null);
   const rows = [
-    ["María Elena", "Rodríguez", "V-18.254.990", "A-0704", "maria@correo.com"],
-    ["Carlos", "Méndez", "V-14.882.120", "B-0803", "carlos@correo.com"],
-    ["Sofía", "Castillo", "V-20.443.771", "C-1101", "sofia@correo.com"],
+    ["MarÃ­a Elena", "RodrÃ­guez", "V-18.254.990", "A-0704", "maria@correo.com"],
+    ["Carlos", "MÃ©ndez", "V-14.882.120", "B-0803", "carlos@correo.com"],
+    ["SofÃ­a", "Castillo", "V-20.443.771", "C-1101", "sofia@correo.com"],
   ];
   return (
     <>
       <PageHead
-        eyebrow="VERIFICACIÓN KYC"
+        eyebrow="VERIFICACIÃ“N KYC"
         title="Solicitudes de propietarios"
         text="Revisa la identidad y los inmuebles antes de habilitar una cuenta."
       />
@@ -1138,7 +1181,7 @@ function Requests() {
           <thead>
             <tr>
               <th>Propietario</th>
-              <th>Cédula</th>
+              <th>CÃ©dula</th>
               <th>Inmueble</th>
               <th>Correo</th>
               <th>Recibida</th>
@@ -1174,13 +1217,13 @@ function Requests() {
       </div>
       {selected && (
         <Modal onClose={() => setSelected(null)}>
-          <span className="eyebrow">VERIFICACIÓN DE IDENTIDAD</span>
+          <span className="eyebrow">VERIFICACIÃ“N DE IDENTIDAD</span>
           <h2>
             {selected[0]} {selected[1]}
           </h2>
           <div className="review-data">
             <p>
-              <small>CÉDULA</small>
+              <small>CÃ‰DULA</small>
               <b>{selected[2]}</b>
             </p>
             <p>
@@ -1200,24 +1243,24 @@ function Requests() {
                 <p>
                   Vista protegida
                   <br />
-                  <small>CloudFront · URL firmada</small>
+                  <small>CloudFront Â· URL firmada</small>
                 </p>
               </div>
             </div>
             <div>
-              <span>Selfie de verificación</span>
+              <span>Selfie de verificaciÃ³n</span>
               <div className="doc-placeholder person">
                 <Users />
                 <p>
                   Vista protegida
                   <br />
-                  <small>CloudFront · URL firmada</small>
+                  <small>CloudFront Â· URL firmada</small>
                 </p>
               </div>
             </div>
           </div>
           <label>
-            Nota de revisión
+            Nota de revisiÃ³n
             <textarea
               rows={3}
               placeholder="Opcional al aprobar; requerida al rechazar"
@@ -1255,9 +1298,9 @@ function AdminConsultations() {
   return (
     <>
       <PageHead
-        eyebrow="GESTIÓN"
+        eyebrow="GESTIÃ“N"
         title="Cartas consulta"
-        text="Crea, programa y supervisa los procesos de participación."
+        text="Crea, programa y supervisa los procesos de participaciÃ³n."
         action={
           <Link className="btn primary" to="/admin/cartas/nueva">
             <Plus /> Nueva carta consulta
@@ -1271,7 +1314,7 @@ function AdminConsultations() {
               <th>Nombre / ID</th>
               <th>Periodo</th>
               <th>Modo</th>
-              <th>Participación</th>
+              <th>ParticipaciÃ³n</th>
               <th>Estado</th>
               <th />
             </tr>
@@ -1284,7 +1327,7 @@ function AdminConsultations() {
                   <small>{c.id}</small>
                 </td>
                 <td>
-                  {c.starts} — {c.ends}
+                  {c.starts} â€” {c.ends}
                 </td>
                 <td>{c.mode}</td>
                 <td>
@@ -1317,24 +1360,24 @@ function AdminConsultations() {
 
 function Builder() {
   const [questions, setQuestions] = useState([
-    { type: "SINGLE", prompt: "", options: ["Sí", "No"] },
+    { type: "SINGLE", prompt: "", options: ["SÃ­", "No"] },
   ]);
   return (
     <>
       <PageHead
         eyebrow="NUEVA CARTA CONSULTA"
-        title="Configura la participación"
-        text="Guarda como borrador y publica cuando toda la información esté lista."
+        title="Configura la participaciÃ³n"
+        text="Guarda como borrador y publica cuando toda la informaciÃ³n estÃ© lista."
       />
       <div className="builder-layout">
         <div className="builder-main">
           <section className="form-panel builder-section">
             <span className="section-number">01</span>
-            <h3>Información general</h3>
+            <h3>InformaciÃ³n general</h3>
             <div className="stack">
               <label>
                 Nombre de la carta consulta
-                <input placeholder="Ej. Renovación del área de piscina" />
+                <input placeholder="Ej. RenovaciÃ³n del Ã¡rea de piscina" />
               </label>
               <label>
                 Texto introductorio
@@ -1345,7 +1388,7 @@ function Builder() {
               </label>
               <UploadBox
                 label="Cabecera de imagen"
-                hint="Formato horizontal recomendado · 1600 × 600 px"
+                hint="Formato horizontal recomendado Â· 1600 Ã— 600 px"
               />
             </div>
           </section>
@@ -1366,8 +1409,8 @@ function Builder() {
                       )
                     }
                   >
-                    <option value="SINGLE">Selección simple</option>
-                    <option value="MULTIPLE">Selección múltiple</option>
+                    <option value="SINGLE">SelecciÃ³n simple</option>
+                    <option value="MULTIPLE">SelecciÃ³n mÃºltiple</option>
                     <option value="TEXT">Texto libre</option>
                   </select>
                 </div>
@@ -1414,14 +1457,14 @@ function Builder() {
                             k === i
                               ? {
                                   ...x,
-                                  options: [...x.options, "Nueva opción"],
+                                  options: [...x.options, "Nueva opciÃ³n"],
                                 }
                               : x,
                           ),
                         )
                       }
                     >
-                      <Plus /> Agregar opción
+                      <Plus /> Agregar opciÃ³n
                     </button>
                   </div>
                 )}
@@ -1429,7 +1472,7 @@ function Builder() {
                   <input type="checkbox" defaultChecked /> Respuesta obligatoria
                 </label>
                 <button className="logic-button">
-                  <CircleHelp /> Añadir lógica condicional
+                  <CircleHelp /> AÃ±adir lÃ³gica condicional
                 </button>
               </div>
             ))}
@@ -1438,7 +1481,7 @@ function Builder() {
               onClick={() =>
                 setQuestions([
                   ...questions,
-                  { type: "SINGLE", prompt: "", options: ["Sí", "No"] },
+                  { type: "SINGLE", prompt: "", options: ["SÃ­", "No"] },
                 ])
               }
             >
@@ -1449,17 +1492,17 @@ function Builder() {
         </div>
         <aside className="builder-side">
           <section className="form-panel">
-            <h3>Programación</h3>
+            <h3>ProgramaciÃ³n</h3>
             <label>
               Fecha y hora de inicio
               <input type="datetime-local" />
             </label>
             <label>
-              Fecha y hora límite
+              Fecha y hora lÃ­mite
               <input type="datetime-local" />
             </label>
             <label>
-              Número de rondas
+              NÃºmero de rondas
               <select>
                 <option>1 ronda</option>
                 <option>2 rondas</option>
@@ -1479,7 +1522,7 @@ function Builder() {
             <label className="radio-card">
               <input type="radio" name="mode" />
               <span>
-                <b>Según alícuota</b>
+                <b>SegÃºn alÃ­cuota</b>
                 <small>El peso depende de su porcentaje.</small>
               </span>
             </label>
@@ -1497,7 +1540,7 @@ function Builder() {
 function Results() {
   const navigate = useNavigate();
   const data = [
-    { name: "Sí", votos: 87, pct: 68, color: "#c7a55b" },
+    { name: "SÃ­", votos: 87, pct: 68, color: "#c7a55b" },
     { name: "No", votos: 27, pct: 21, color: "#14385f" },
     { name: "Tal vez", votos: 14, pct: 11, color: "#aeb8c3" },
   ];
@@ -1508,9 +1551,9 @@ function Results() {
         Volver
       </button>
       <PageHead
-        eyebrow="CC-2026-004 · EN CURSO"
-        title="Renovación del área de piscina"
-        text="Resultados en tiempo real · Ronda 1 de 1"
+        eyebrow="CC-2026-004 Â· EN CURSO"
+        title="RenovaciÃ³n del Ã¡rea de piscina"
+        text="Resultados en tiempo real Â· Ronda 1 de 1"
         action={
           <div className="action-row">
             <button className="btn secondary">Exportar XLSX</button>
@@ -1523,7 +1566,7 @@ function Results() {
         <Stat icon={Building2} label="Inmuebles habilitados" value="184" />
         <Stat
           icon={BarChart3}
-          label="Participación"
+          label="ParticipaciÃ³n"
           value="69.6%"
           delta="Meta: 60%"
         />
@@ -1533,8 +1576,8 @@ function Results() {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h3>¿Está de acuerdo con la propuesta?</h3>
-              <p>Distribución de 128 respuestas</p>
+              <h3>Â¿EstÃ¡ de acuerdo con la propuesta?</h3>
+              <p>DistribuciÃ³n de 128 respuestas</p>
             </div>
           </div>
           <div className="result-bars">
@@ -1544,7 +1587,7 @@ function Results() {
                   <i style={{ background: x.color }} />
                   {x.name}
                   <b>
-                    {x.votos} votos · {x.pct}%
+                    {x.votos} votos Â· {x.pct}%
                   </b>
                 </span>
                 <div>
@@ -1593,7 +1636,7 @@ function Results() {
         <div className="panel-head">
           <div>
             <h3>Participantes</h3>
-            <p>Identidad e inmueble que ejerció el voto</p>
+            <p>Identidad e inmueble que ejerciÃ³ el voto</p>
           </div>
           <div className="search">
             <Search />
