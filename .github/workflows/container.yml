@@ -24,7 +24,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
-          IMAGE: ghcr.io/diegohash/helios-community
+          IMAGE: ghcr.io/diegohash/caribbean-one-helios-community-web
           SHA: ${{ github.sha }}
           API_URL: ${{ vars.VITE_API_URL || '/v1' }}
           SESSION_URL: ${{ vars.VITE_SESSION_URL }}
