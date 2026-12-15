@@ -113,9 +113,9 @@ const consultations = [
 
 export default function App() {
   const [user, setUser] = useState<User | null>(() =>
-    sessionStorage.getItem("helios_demo") === "admin"
+    import.meta.env.DEV && sessionStorage.getItem("helios_demo") === "admin"
       ? adminUser
-      : sessionStorage.getItem("helios_demo") === "owner"
+      : import.meta.env.DEV && sessionStorage.getItem("helios_demo") === "owner"
         ? ownerUser
         : null,
   );
@@ -125,7 +125,8 @@ export default function App() {
     // Remove tokens left by older versions.
     sessionStorage.removeItem("helios_token");
     localStorage.removeItem("helios_token");
-    if (sessionStorage.getItem("helios_demo")) return;
+    if (!import.meta.env.DEV) sessionStorage.removeItem("helios_demo");
+    if (import.meta.env.DEV && sessionStorage.getItem("helios_demo")) return;
     refreshSession()
       .then((data) => { if (active) setUser(data.user as User); })
       .catch(() => {})
@@ -146,7 +147,8 @@ export default function App() {
       </Routes>
     );
   const logout = async () => {
-    await endSession().catch(() => {});
+    try { await endSession(); }
+    catch { window.alert("No se pudo cerrar la sesión en el servidor. Reintenta."); return; }
     sessionStorage.removeItem("helios_demo");
     sessionStorage.removeItem("helios_token");
     setUser(null);
