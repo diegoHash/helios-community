@@ -12,15 +12,15 @@ type SessionResponse = { token: string; user: unknown };
 async function sessionResult(response: Response, current: number): Promise<SessionResponse> {
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.error ?? "Sesión expirada");
+    throw new Error(body.error ?? "SesiÃ³n expirada");
   }
   const data = await response.json() as SessionResponse;
-  if (current !== generation || !data.token) throw new Error("Sesión cerrada");
+  if (current !== generation || !data.token) throw new Error("SesiÃ³n cerrada");
   accessToken = data.token;
   if (!SESSION) return data;
   try {
     const user = await api<unknown>("/auth/me");
-    if (current !== generation) throw new Error("Sesión cerrada");
+    if (current !== generation) throw new Error("SesiÃ³n cerrada");
     return { ...data, user };
   } catch (error) {
     accessToken = null;
@@ -59,7 +59,10 @@ export async function endSession() {
   accessToken = null;
   // Let an existing rotation finish before clearing its refresh cookie.
   await refreshInFlight?.catch(() => {});
-  await fetch(SESSION ? SESSION + "/logout" : BASE + "/auth/logout", { method: "POST", credentials: "include" });
+  const response = await fetch(SESSION ? SESSION + "/logout" : BASE + "/auth/logout", {
+    method: "POST", credentials: "include",
+  });
+  if (!response.ok) throw new Error("No fue posible cerrar la sesión en el servidor.");
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
